@@ -215,6 +215,10 @@
         "background": {
           "name": "Em segundo plano",
           "description": "Iniciar e responder na hora; a instalação continua no Home Assistant. O resultado aparece em sensor.mmh_updates (ultima_instalacao)."
+        },
+        "allow_prerelease": {
+          "name": "Permitir betas",
+          "description": "Instalar também versões de teste (beta, rc). Sem isso, elas são ignoradas."
         }
       }
     }

@@ -18,7 +18,8 @@ from typing import Any
 from homeassistant.const import STATE_ON
 from homeassistant.core import HomeAssistant, State
 
-from ..const import LAST_INSTALL_KEY, MAX_DETAIL_ITEMS
+from ..const import MAX_DETAIL_ITEMS
+from ..install_record import reconcile_system_install
 from ..models import CheckResult, HealthLevel
 from ..thresholds import Threshold
 from .base import BaseCheck
@@ -35,6 +36,9 @@ MMH_ENTITY_PREFIX = "update.mmh_"
 # HACS integrations show their brand icon; cards and themes do not. Updating
 # an integration only takes effect after Home Assistant restarts.
 _INTEGRATION_PICTURE = re.compile(r"/brands/integration/([a-z0-9_]+)/")
+
+# Pre-releases: v0.7.6-beta.2, 1.0.0-rc.1, 2026.12.0b1, 2026.12.0.dev2026…
+_PRERELEASE = re.compile(r"(alpha|beta|rc|dev|pre)|\d(a|b)\d", re.IGNORECASE)
 
 SCOPE_MMH = "mmh"
 SCOPE_CORE = "core"
@@ -55,6 +59,8 @@ class ManagedUpdate:
     in_progress: bool
     #: Integration domain for HACS integrations (restart needed), else None.
     integration: str | None
+    #: The available version is a pre-release (beta, rc…).
+    prerelease: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         """Return a JSON-friendly representation."""
@@ -64,6 +70,7 @@ class ManagedUpdate:
             "instalada": self.installed,
             "disponivel": self.latest,
             "pendente": self.pending,
+            "beta": self.prerelease,
         }
 
 
@@ -111,11 +118,17 @@ def managed_updates(hass: HomeAssistant) -> list[ManagedUpdate]:
                 pending=state.state == STATE_ON,
                 in_progress=bool(state.attributes.get("in_progress")),
                 integration=match.group(1) if match else None,
+                prerelease=is_prerelease(state.attributes.get("latest_version")),
             )
         )
     order = {scope: i for i, scope in enumerate(SCOPES)}
     items.sort(key=lambda u: (order[u.scope], u.name.lower()))
     return items
+
+
+def is_prerelease(version: str | None) -> bool:
+    """True for beta, release-candidate and development versions."""
+    return bool(version) and bool(_PRERELEASE.search(str(version)))
 
 
 def is_major(scope: str, installed: str | None, latest: str | None) -> bool:
@@ -174,7 +187,9 @@ class UpdatesCheck(BaseCheck):
             ),
             "outras_pendentes": len(others),
             "outras_entidades": others[:MAX_DETAIL_ITEMS],
-            "ultima_instalacao": self.hass.data.get(LAST_INSTALL_KEY),
+            "ultima_instalacao": reconcile_system_install(
+                self.hass, {u.entity_id: u.installed for u in managed}
+            ),
         }
         # Informational only: pending updates never put a site in warning.
         return [

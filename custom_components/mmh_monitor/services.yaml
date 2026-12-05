@@ -25,3 +25,7 @@ install_updates:
       default: false
       selector:
         boolean:
+    allow_prerelease:
+      default: false
+      selector:
+        boolean:

@@ -215,6 +215,10 @@
         "background": {
           "name": "Run in background",
           "description": "Start and answer at once; the installation goes on in Home Assistant. The outcome appears in sensor.mmh_updates (ultima_instalacao)."
+        },
+        "allow_prerelease": {
+          "name": "Allow betas",
+          "description": "Also install pre-releases (beta, rc). Without it, they are skipped."
         }
       }
     }
