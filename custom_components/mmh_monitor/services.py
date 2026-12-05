@@ -5,10 +5,15 @@ the pending updates of one scope at a time:
 
 - ``mmh``: MMH components (HACS), one after another. Optionally restarts Home
   Assistant afterwards, which integrations need to load the new version.
+  Before planning, HACS is asked to fetch the latest versions of the MMH
+  repositories, so a version published since its last check is installed.
 - ``core``: Home Assistant Core. Monthly releases (``.0``) are skipped unless
   ``allow_major`` is set.
 - ``os``: Home Assistant Operating System. A new major version is skipped
   unless ``allow_major`` is set.
+
+Pre-releases (beta, rc…) of any scope are skipped unless ``allow_prerelease``
+is set.
 
 Core and OS restart Home Assistant (or the host) themselves, so they are
 started without waiting and the response says what was started. A backup is
@@ -36,7 +41,6 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .checks.updates import (
@@ -48,7 +52,15 @@ from .checks.updates import (
     is_major,
     managed_updates,
 )
-from .const import DOMAIN, LAST_INSTALL_KEY
+from .const import DOMAIN
+from .hacs_refresh import async_refresh_hacs
+from .install_record import (
+    STATUS_DONE,
+    STATUS_FAILED,
+    STATUS_RUNNING,
+    async_load,
+    async_record,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -58,6 +70,7 @@ ATTR_BACKUP = "backup"
 ATTR_ALLOW_MAJOR = "allow_major"
 ATTR_RESTART = "restart"
 ATTR_BACKGROUND = "background"
+ATTR_ALLOW_PRERELEASE = "allow_prerelease"
 
 # update.install of a single HACS repository downloads a few MB.
 INSTALL_TIMEOUT = 600  # seconds
@@ -70,28 +83,16 @@ INSTALL_UPDATES_SCHEMA = vol.Schema(
         vol.Optional(ATTR_ALLOW_MAJOR, default=False): cv.boolean,
         vol.Optional(ATTR_RESTART, default=False): cv.boolean,
         vol.Optional(ATTR_BACKGROUND, default=False): cv.boolean,
+        vol.Optional(ATTR_ALLOW_PRERELEASE, default=False): cv.boolean,
     }
 )
 
 _LOCK_KEY = f"{DOMAIN}_install_lock"
-_STORE_KEY = f"{DOMAIN}_install_store"
-STORAGE_VERSION = 1
-
-STATUS_RUNNING = "em_andamento"
-STATUS_DONE = "concluida"
-STATUS_FAILED = "falhou"
 
 
 async def async_setup_services(hass: HomeAssistant) -> None:
     """Register the integration services and load the last installation."""
-    store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.last_install")
-    hass.data[_STORE_KEY] = store
-    last = await store.async_load()
-    if last and last.get("status") == STATUS_RUNNING and last.get("scope") == SCOPE_MMH:
-        # Home Assistant stopped before the run finished.
-        last["status"] = STATUS_FAILED
-        last["mensagem"] = "Interrompida: o Home Assistant reiniciou antes do fim"
-    hass.data[LAST_INSTALL_KEY] = last
+    await async_load(hass)
 
     async def _handle(call: ServiceCall) -> ServiceResponse:
         return await async_install_updates(hass, **call.data)
@@ -120,6 +121,7 @@ async def async_install_updates(
     allow_major: bool = False,
     restart: bool = False,
     background: bool = False,
+    allow_prerelease: bool = False,
 ) -> dict[str, Any]:
     """Install the pending updates of one scope and report what happened."""
     if not hass.config_entries.async_loaded_entries(DOMAIN):
@@ -127,13 +129,25 @@ async def async_install_updates(
     lock = _lock(hass)
     if lock.locked():
         raise HomeAssistantError("Já existe uma instalação de atualizações em andamento")
+    await lock.acquire()
 
-    result, to_install = _plan(hass, scope, allow_major)
+    try:
+        hacs_status: str | None = None
+        if scope == SCOPE_MMH:
+            hacs_status = await async_refresh_hacs(
+                hass, [u.entity_id for u in managed_updates(hass) if u.scope == SCOPE_MMH]
+            )
+        result, to_install = _plan(hass, scope, allow_major, allow_prerelease)
+    except BaseException:
+        lock.release()
+        raise
+    if hacs_status is not None:
+        result["hacs_atualizado"] = hacs_status
     if not to_install:
+        lock.release()
         result["mensagem"] = "Nada para instalar"
         return result
 
-    await lock.acquire()
     result["inicio"] = dt_util.utcnow().isoformat()
     result["status"] = STATUS_RUNNING
     if not background:
@@ -142,7 +156,7 @@ async def async_install_updates(
         finally:
             lock.release()
 
-    await _async_record(hass, result)
+    await async_record(hass, result)
     hass.async_create_background_task(
         _async_run_and_release(hass, lock, dict(result), to_install, backup, restart),
         f"{DOMAIN} install_updates {scope}",
@@ -194,7 +208,7 @@ async def _async_run(
     # Core and OS stay "em_andamento": the Supervisor finishes them after
     # Home Assistant restarts. Compare the versions in sensor.mmh_updates.
     _LOGGER.info("install_updates(%s): %s", result["scope"], result["mensagem"])
-    await _async_record(hass, result)
+    await async_record(hass, result)
     for entry in hass.config_entries.async_loaded_entries(DOMAIN):
         await entry.runtime_data.async_request_refresh()
     if result["scope"] == SCOPE_MMH and result["reiniciando"]:
@@ -203,17 +217,8 @@ async def _async_run(
     return result
 
 
-async def _async_record(hass: HomeAssistant, result: dict[str, Any]) -> None:
-    """Keep the last installation in memory and on disk."""
-    record = {k: v for k, v in result.items() if k != "planejadas"}
-    hass.data[LAST_INSTALL_KEY] = record
-    store: Store[dict[str, Any]] | None = hass.data.get(_STORE_KEY)
-    if store is not None:
-        await store.async_save(record)
-
-
 def _plan(
-    hass: HomeAssistant, scope: str, allow_major: bool
+    hass: HomeAssistant, scope: str, allow_major: bool, allow_prerelease: bool
 ) -> tuple[dict[str, Any], list[ManagedUpdate]]:
     candidates = [u for u in managed_updates(hass) if u.scope == scope and u.pending]
     result: dict[str, Any] = {
@@ -234,6 +239,10 @@ def _plan(
         elif not allow_major and is_major(scope, update.installed, update.latest):
             result["ignoradas"].append(
                 _item(update, "versão principal: use allow_major para instalar")
+            )
+        elif not allow_prerelease and update.prerelease:
+            result["ignoradas"].append(
+                _item(update, "versão beta: use allow_prerelease para instalar")
             )
         else:
             to_install.append(update)
@@ -270,6 +279,18 @@ async def _async_install_mmh(
         result["instaladas"].append(_item(update))
         if update.integration:
             result["reinicio_necessario"] = True
+
+    # A version newer than the one just installed (published meanwhile).
+    newer = [
+        u
+        for u in managed_updates(hass)
+        if u.pending and any(i["entity_id"] == u.entity_id for i in result["instaladas"])
+    ]
+    if newer:
+        result["novas_versoes"] = [
+            {"entity_id": u.entity_id, "nome": u.name, "instalada": u.installed, "disponivel": u.latest}
+            for u in newer
+        ]
 
     # The restart itself happens in _async_run, after the outcome is saved.
     result["reiniciando"] = restart and result["reinicio_necessario"]
@@ -333,6 +354,11 @@ def _summary(result: dict[str, Any]) -> str:
         parts.append(f"{len(result['falhas'])} falha(s)")
     if result["ignoradas"]:
         parts.append(f"{len(result['ignoradas'])} ignorada(s)")
+    if result.get("novas_versoes"):
+        parts.append(
+            "já há versão mais nova: "
+            + ", ".join(f"{n['nome']} {n['disponivel']}" for n in result["novas_versoes"])
+        )
     if result["scope"] == SCOPE_MMH and result["reinicio_necessario"]:
         parts.append(
             "reiniciando o HA" if result["reiniciando"] else "reinício do HA necessário"

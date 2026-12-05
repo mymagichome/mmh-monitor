@@ -23,7 +23,11 @@ from custom_components.mmh_monitor.checks.integrations import IntegrationsCheck
 from custom_components.mmh_monitor.checks.recorder import RecorderCheck
 from custom_components.mmh_monitor.checks.system import SystemCheck, collect
 from custom_components.mmh_monitor.checks.system_log import SystemLogCheck
-from custom_components.mmh_monitor.checks.updates import UpdatesCheck, is_major
+from custom_components.mmh_monitor.checks.updates import (
+    UpdatesCheck,
+    is_major,
+    is_prerelease,
+)
 from custom_components.mmh_monitor.checks.zigbee import ZigbeeCheck
 from custom_components.mmh_monitor.const import (
     CONF_BACKUP_ENTITY,
@@ -391,6 +395,24 @@ async def test_updates_track_mmh_core_and_os(hass: HomeAssistant) -> None:
 def test_is_major(scope: str, installed: str, latest: str | None, major: bool) -> None:
     """Monthly Core releases and new OS majors carry breaking changes."""
     assert is_major(scope, installed, latest) is major
+
+
+@pytest.mark.parametrize(
+    ("version", "beta"),
+    [
+        ("v0.7.6-beta.2", True),
+        ("v1.0.0-rc.1", True),
+        ("2026.12.0b1", True),
+        ("2026.12.0.dev2026", True),
+        ("v0.7.4", False),
+        ("2026.12.0", False),
+        ("18.4", False),
+        (None, False),
+    ],
+)
+def test_is_prerelease(version: str | None, beta: bool) -> None:
+    """Betas, release candidates and dev builds are pre-releases."""
+    assert is_prerelease(version) is beta
 
 
 # -- backup -----------------------------------------------------------------

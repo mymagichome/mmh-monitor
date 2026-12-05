@@ -173,16 +173,20 @@ data:
   allow_major: false  # padrão: não instala Core .0 nem nova versão principal do OS
   restart: false      # só para mmh: reinicia o HA se uma integração MMH foi atualizada
   background: false   # true: responde na hora e a instalação continua no HA
+  allow_prerelease: false  # true: instala também betas (beta, rc)
 ```
 
 | Escopo | O que faz |
 |---|---|
-| `mmh` | Faz um backup completo (`hassio.backup_full`), instala os componentes MMH um a um e informa se é preciso reiniciar. Integrações (MMH Core, Places, MCP, Monitor) precisam de reinício; cards e temas, não. Com `restart: true`, reinicia o HA no fim. Se o backup falhar, nada é instalado. |
+| `mmh` | Pede ao HACS que busque agora as versões dos componentes MMH (o HACS só confere o GitHub de tempos em tempos), faz um backup completo (`hassio.backup_full`), instala os componentes MMH um a um e informa se é preciso reiniciar. Integrações (MMH Core, Places, MCP, Monitor) precisam de reinício; cards e temas, não. Com `restart: true`, reinicia o HA no fim. Se o backup falhar, nada é instalado. |
 | `core` | Inicia a atualização do HA Core com backup do Supervisor. O HA reinicia sozinho. Versões `.0` são ignoradas sem `allow_major: true`. |
 | `os` | Inicia a atualização do HA OS com backup do Supervisor. O host reinicia. Uma nova versão principal é ignorada sem `allow_major: true`. |
 
+- **Betas** (`beta`, `rc`, `dev`…) de qualquer escopo são ignoradas sem `allow_prerelease: true`. Em `details`, cada componente traz `beta: true` quando a versão disponível é beta.
+- Se depois de instalar já houver uma versão mais nova, o relatório traz `novas_versoes` e avisa na `mensagem`. A resposta do escopo `mmh` traz `hacs_atualizado`: `ok` ou o motivo de não ter conseguido buscar (a instalação segue com o que o HACS já sabia).
+- Core e OS ficam `em_andamento` até a versão nova aparecer instalada; aí passam a `concluida` sozinhos. Se em 2 h a versão não mudar, viram `falhou`.
 - Só uma instalação roda por vez.
-- **`background: true`** valida, inicia e responde na hora. Use em chamadas remotas com tempo de espera curto, como o gateway MMH: assim uma conexão que cai nunca interrompe uma instalação no meio. O resultado aparece depois em `ultima_instalacao`. Core e OS ficam `em_andamento` até o sistema voltar; confira as versões em `core` / `os`. Uma instalação MMH interrompida por um reinício aparece como `falhou`.
+- **`background: true`** valida, inicia e responde na hora. Use em chamadas remotas com tempo de espera curto, como o gateway MMH: assim uma conexão que cai nunca interrompe uma instalação no meio. O resultado aparece depois em `ultima_instalacao`. Uma instalação MMH interrompida por um reinício aparece como `falhou`.
 - Atualizações de terceiros nunca são instaladas por este serviço.
 - A resposta traz `instaladas`, `iniciadas`, `ignoradas` (com o motivo), `falhas`, `backup`, `reinicio_necessario`, `reiniciando` e `mensagem`.
 - Ordem recomendada quando há tudo pendente: `mmh` (sem reiniciar) → `core` (o reinício do Core já carrega as integrações MMH novas) → `os`.

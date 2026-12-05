@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_mock_service,
@@ -15,6 +18,7 @@ from pytest_homeassistant_custom_component.common import (
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.mmh_monitor import services as services_mod
+from custom_components.mmh_monitor.checks.updates import UpdatesCheck
 from custom_components.mmh_monitor.const import DOMAIN, LAST_INSTALL_KEY
 from custom_components.mmh_monitor.services import SERVICE_INSTALL_UPDATES
 
@@ -300,3 +304,156 @@ async def test_interrupted_run_is_marked_after_restart(
     last = hass.data[LAST_INSTALL_KEY]
     assert last["status"] == "falhou"
     assert "reiniciou" in last["mensagem"]
+
+
+# -- 0.2.1: pre-releases, HACS refresh, newer versions ------------------------
+
+BETA_CORE = {**MMH_CORE, "installed_version": "v0.7.6-beta.1", "latest_version": "v0.7.6-beta.2"}
+
+
+@pytest.mark.usefixtures("loaded")
+async def test_prerelease_needs_allow_prerelease(hass: HomeAssistant) -> None:
+    """Betas are skipped unless asked for."""
+    hass.states.async_set("update.mmh_core", "on", BETA_CORE)
+    installs = async_mock_service(hass, "update", "install")
+
+    result = await _call(hass, scope="mmh", backup=False)
+    assert installs == []
+    assert "allow_prerelease" in result["ignoradas"][0]["motivo"]
+
+    result = await _call(hass, scope="mmh", backup=False, allow_prerelease=True)
+    assert [i["para"] for i in result["instaladas"]] == ["v0.7.6-beta.2"]
+
+
+class _FakeRepo:
+    def __init__(self, hass: HomeAssistant, entity_id: str, attrs: dict[str, Any], new_latest: str) -> None:
+        self.hass, self.entity_id, self.attrs, self.new_latest = hass, entity_id, attrs, new_latest
+        self.data = type("D", (), {"category": "integration"})()
+        self.refreshed = False
+
+    async def update_repository(self, ignore_issues: bool, force: bool) -> None:
+        assert ignore_issues and force
+        self.refreshed = True
+        self.hass.states.async_set(self.entity_id, "on", {**self.attrs, "latest_version": self.new_latest})
+
+
+class _FakeHacs:
+    def __init__(self, repos: dict[str, _FakeRepo]) -> None:
+        self._repos = repos
+        self.written = False
+        self.notified: list[str] = []
+        hacs = self
+
+        class _Repos:
+            def get_by_id(self, repo_id: str) -> _FakeRepo | None:
+                return hacs._repos.get(repo_id)
+
+        class _Data:
+            async def async_write(self) -> None:
+                hacs.written = True
+
+        class _Coord:
+            def async_update_listeners(self) -> None:
+                hacs.notified.append("integration")
+
+        self.repositories = _Repos()
+        self.data = _Data()
+        self.coordinators = {"integration": _Coord()}
+
+
+@pytest.mark.usefixtures("loaded")
+async def test_mmh_refreshes_hacs_first(
+    hass: HomeAssistant, entity_registry: er.EntityRegistry
+) -> None:
+    """A version published after HACS's last check is the one installed."""
+    entity_registry.async_get_or_create("update", "hacs", "111", suggested_object_id="mmh_core")
+    hass.states.async_set("update.mmh_core", "on", BETA_CORE)
+    repo = _FakeRepo(hass, "update.mmh_core", BETA_CORE, "v0.7.6-beta.3")
+    hass.data["hacs"] = fake = _FakeHacs({"111": repo})
+    installs = async_mock_service(hass, "update", "install")
+
+    result = await _call(hass, scope="mmh", backup=False, allow_prerelease=True)
+
+    assert repo.refreshed and fake.written and fake.notified == ["integration"]
+    assert result["hacs_atualizado"] == "ok"
+    assert len(installs) == 1
+    assert result["instaladas"][0]["para"] == "v0.7.6-beta.3"
+
+
+@pytest.mark.usefixtures("loaded")
+async def test_install_goes_on_without_hacs(hass: HomeAssistant) -> None:
+    """Without HACS internals the refresh is reported and the install runs."""
+    hass.states.async_set("update.mmh_cards", "on", MMH_CARDS)
+    async_mock_service(hass, "update", "install")
+    result = await _call(hass, scope="mmh", backup=False)
+    assert result["hacs_atualizado"] == "HACS não encontrado"
+    assert len(result["instaladas"]) == 1
+
+
+@pytest.mark.usefixtures("loaded")
+async def test_newer_version_after_install_is_reported(hass: HomeAssistant) -> None:
+    """If a newer version shows up, the report says so."""
+    hass.states.async_set("update.mmh_cards", "on", MMH_CARDS)
+
+    async def _install(call: ServiceCall) -> None:
+        hass.states.async_set(
+            "update.mmh_cards", "on", {**MMH_CARDS, "installed_version": "v0.64.2", "latest_version": "v0.64.3"}
+        )
+
+    hass.services.async_register("update", "install", _install)
+    result = await _call(hass, scope="mmh", backup=False)
+    assert result["novas_versoes"] == [
+        {"entity_id": "update.mmh_cards", "nome": "MMH Cards", "instalada": "v0.64.2", "disponivel": "v0.64.3"}
+    ]
+    assert "já há versão mais nova: MMH Cards v0.64.3" in result["mensagem"]
+
+
+@pytest.mark.usefixtures("loaded")
+async def test_lock_released_when_planning_fails(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error before the plan never leaves the lock taken."""
+
+    async def _boom(hass: HomeAssistant, entity_ids: list[str]) -> str:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(services_mod, "async_refresh_hacs", _boom)
+    with pytest.raises(RuntimeError):
+        await services_mod.async_install_updates(hass, scope="mmh")
+    assert not services_mod._lock(hass).locked()
+
+
+@pytest.mark.usefixtures("loaded")
+async def test_core_record_closes_when_version_arrives(hass: HomeAssistant) -> None:
+    """A Core run left em_andamento becomes concluida once the version is in place."""
+    hass.data[LAST_INSTALL_KEY] = {
+        "scope": "core",
+        "status": "em_andamento",
+        "inicio": dt_util.utcnow().isoformat(),
+        "iniciadas": [{"entity_id": "update.home_assistant_core_update", "nome": "HA Core", "de": "2026.11.3", "para": "2026.12.0"}],
+    }
+    hass.states.async_set(
+        "update.home_assistant_core_update",
+        "off",
+        {**CORE, "installed_version": "2026.12.0", "latest_version": "2026.12.0"},
+    )
+    result = (await UpdatesCheck(hass, MockConfigEntry(domain=DOMAIN)).async_run({}))[0]
+    last = result.details["ultima_instalacao"]
+    assert last["status"] == "concluida"
+    assert last["mensagem"] == "HA Core 2026.12.0 instalado"
+
+
+@pytest.mark.usefixtures("loaded")
+async def test_core_record_fails_after_deadline(hass: HomeAssistant) -> None:
+    """Still on the old version two hours later: the run failed."""
+    hass.data[LAST_INSTALL_KEY] = {
+        "scope": "core",
+        "status": "em_andamento",
+        "inicio": (dt_util.utcnow() - timedelta(hours=3)).isoformat(),
+        "iniciadas": [{"entity_id": "update.home_assistant_core_update", "nome": "HA Core", "de": "2026.11.3", "para": "2026.12.0"}],
+    }
+    hass.states.async_set(
+        "update.home_assistant_core_update", "on", {**CORE, "latest_version": "2026.12.0"}
+    )
+    result = (await UpdatesCheck(hass, MockConfigEntry(domain=DOMAIN)).async_run({}))[0]
+    assert result.details["ultima_instalacao"]["status"] == "falhou"

@@ -5,6 +5,16 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.2.1] - 2026-12-05
+
+### Corrigido
+- `install_updates` (escopo `mmh`) instalava a versão que o HACS conhecia na última consulta ao GitHub, que pode ter horas: uma versão publicada nesse meio-tempo ficava para trás. Agora o HACS é atualizado antes de planejar (como o botão "Atualizar informações" do painel do HACS). A resposta traz `hacs_atualizado`; se a busca falhar, a instalação segue com o que o HACS já sabia.
+- O registro de uma atualização do Core ou do OS ficava `em_andamento` para sempre. Agora passa a `concluida` quando a versão instalada chega à pedida, ou a `falhou` se em 2 h ela não mudar.
+
+### Adicionado
+- Betas (`beta`, `rc`, `dev`…) só são instaladas com `allow_prerelease: true`. Os componentes em `details` trazem `beta`.
+- Se depois de instalar já existir uma versão mais nova, o relatório traz `novas_versoes` e avisa na `mensagem`.
+
 ## [0.2.0] - 2026-12-05
 
 ### Alterado
