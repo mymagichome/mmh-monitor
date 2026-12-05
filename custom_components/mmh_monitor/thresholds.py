@@ -66,7 +66,6 @@ DEFAULT_THRESHOLDS: dict[str, Threshold] = {
     "recorder": Threshold(atencao=2000, critico=5000),  # MB
     # MMH sites back up every 15 days and must have one at least every 30.
     "backup": Threshold(atencao=384, critico=720),  # hours (16 d / 30 d)
-    "updates": Threshold(atencao=1),  # never critical
     "zigbee": Threshold(critico=1),  # coordinator problems
 }
 

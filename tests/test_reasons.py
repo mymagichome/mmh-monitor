@@ -34,7 +34,7 @@ def test_limits_are_readable() -> None:
     assert limits_text("integrations", DEFAULT_THRESHOLDS["integrations"], None) == (
         "atenção a partir de 1, crítico a partir de 3"
     )
-    assert limits_text("updates", DEFAULT_THRESHOLDS["updates"], None) == "atenção a partir de 1"
+    assert "updates" not in DEFAULT_THRESHOLDS
     assert limits_text("zigbee", Threshold(), None) == ""
 
 
@@ -70,13 +70,12 @@ async def test_health_sensor_explains_why(
     assert health.state == "critico"
     attrs = health.attributes
     assert attrs["checagens_criticas"] == ["Entidades indisponíveis"]
-    assert attrs["checagens_atencao"] == ["Atualizações"]
+    # Pending updates are tracked but never a reason.
+    assert attrs["checagens_atencao"] == []
     # Critical first, each with level and limits.
     assert attrs["motivos"][0].startswith("Crítico — 10 entidades indisponíveis")
     assert "(atenção a partir de 5%, crítico a partir de 15%)" in attrs["motivos"][0]
-    assert attrs["motivos"][1] == (
-        "Atenção — 1 atualização pendente (atenção a partir de 1)"
-    )
+    assert len(attrs["motivos"]) == 1
     assert attrs["resumo"] == "; ".join(attrs["motivos"])
 
     disk = hass.states.get("sensor.mmh_disk_use").attributes

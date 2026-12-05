@@ -13,7 +13,7 @@ A cada ciclo (padrão: 5 minutos) ela:
 3. envia todas as medições — inclusive as normais, para análise de tendência — a um **InfluxDB** central;
 4. (opcional) envia um heartbeat a um **Uptime Kuma**. Sem ele, quem avisa que um site parou de reportar é quem lê o InfluxDB (por exemplo, um verificador de alertas).
 
-A integração **só lê e reporta**. Ela nunca altera nada no Home Assistant do cliente.
+A integração **só lê e reporta**, com uma única exceção: o serviço [`mmh_monitor.install_updates`](#instalar-atualizações), que só roda quando alguém o chama (a equipe MMH ou o Claude, pelo gateway). As checagens nunca alteram nada no Home Assistant do cliente.
 
 ```
 HA do cliente ──(HTTPS, token só de escrita)──► InfluxDB central ──► Grafana / alertas / relatórios
@@ -131,13 +131,61 @@ Logo após o HA iniciar, as checagens que dependem de outras integrações (`int
 | `ha_uptime` | Segundos desde o início do HA (quedas = reinícios) | — | — |
 | `system_log` | Erros registrados no log desde a coleta anterior (não é o log acumulado do HA: limpar o log não muda nada). Crítico só se os erros vierem de 3 ou mais origens; um único erro repetitivo fica em atenção | 5 | 20 |
 | `recorder` | Tamanho do banco SQLite em MB (MariaDB/PostgreSQL: não monitorado) | 2000 | 5000 |
-| `updates` | Atualizações pendentes (`details` indica se o HA Core está entre elas) | 1 | nunca |
+| `updates` | Atualizações pendentes dos componentes MMH, do HA Core e do HA OS. **Só informativo:** nunca muda o nível do site (veja [Atualizações MMH, Core e OS](#atualizações-mmh-core-e-os)) | — | — |
 | `backup` | Horas desde o último backup (qualquer origem). Crítico também se a última tentativa automática falhou | 384 (16 dias) | 720 (30 dias) |
 | `zigbee` | Entidades do coordenador em estado de falha, ou ZHA com erro | — | 1 |
 
 O **nível geral** (`sensor.mmh_health`) é o pior nível entre as checagens, ignorando as não monitoradas. A mensagem geral lista os motivos das que não estão ok.
 
 Quando uma checagem fica **crítica**, a integração abre um aviso em **Configurações → Reparos**. O aviso some sozinho quando a checagem volta a ok ou atenção.
+
+---
+
+## Atualizações MMH, Core e OS
+
+O `sensor.mmh_updates` controla as versões do que a MMH gerencia em cada site:
+
+- **Componentes MMH:** entidades `update.*` cuja página de release fica em `github.com/mymagichome/` (MMH Core, MMH Cards, MMH Places, MMH MCP, MMH Monitor, MMH Themes…) ou cujo ID começa com `update.mmh_`.
+- **HA Core** (`update.home_assistant_core_update`) e **HA OS** (`update.home_assistant_operating_system_update`).
+
+O valor do sensor é o número dessas atualizações pendentes. Em `details`:
+
+| Campo | Conteúdo |
+|---|---|
+| `pendentes` | IDs das atualizações MMH/Core/OS pendentes |
+| `mmh` | Cada componente MMH com `instalada`, `disponivel` e `pendente` |
+| `core`, `os` | O mesmo para o HA Core e o HA OS |
+| `core_major` | `true` quando a atualização do Core é uma versão mensal (`.0`) |
+| `outras_pendentes`, `outras_entidades` | Atualizações de terceiros (add-ons, HACS), só contadas |
+| `ultima_instalacao` | Resultado da última chamada de `install_updates` (`status`: `em_andamento`, `concluida` ou `falhou`; `inicio`, `fim`, `instaladas`, `falhas`, `mensagem`…). Fica gravado e continua disponível depois de reiniciar. |
+
+Atualizações pendentes **não** deixam o site em atenção.
+
+### Instalar atualizações
+
+O serviço `mmh_monitor.install_updates` instala as atualizações pendentes de **um escopo por vez** e devolve um relatório (use `return_response`):
+
+```yaml
+action: mmh_monitor.install_updates
+data:
+  scope: mmh          # mmh | core | os
+  backup: true        # padrão: backup completo antes
+  allow_major: false  # padrão: não instala Core .0 nem nova versão principal do OS
+  restart: false      # só para mmh: reinicia o HA se uma integração MMH foi atualizada
+  background: false   # true: responde na hora e a instalação continua no HA
+```
+
+| Escopo | O que faz |
+|---|---|
+| `mmh` | Faz um backup completo (`hassio.backup_full`), instala os componentes MMH um a um e informa se é preciso reiniciar. Integrações (MMH Core, Places, MCP, Monitor) precisam de reinício; cards e temas, não. Com `restart: true`, reinicia o HA no fim. Se o backup falhar, nada é instalado. |
+| `core` | Inicia a atualização do HA Core com backup do Supervisor. O HA reinicia sozinho. Versões `.0` são ignoradas sem `allow_major: true`. |
+| `os` | Inicia a atualização do HA OS com backup do Supervisor. O host reinicia. Uma nova versão principal é ignorada sem `allow_major: true`. |
+
+- Só uma instalação roda por vez.
+- **`background: true`** valida, inicia e responde na hora. Use em chamadas remotas com tempo de espera curto, como o gateway MMH: assim uma conexão que cai nunca interrompe uma instalação no meio. O resultado aparece depois em `ultima_instalacao`. Core e OS ficam `em_andamento` até o sistema voltar; confira as versões em `core` / `os`. Uma instalação MMH interrompida por um reinício aparece como `falhou`.
+- Atualizações de terceiros nunca são instaladas por este serviço.
+- A resposta traz `instaladas`, `iniciadas`, `ignoradas` (com o motivo), `falhas`, `backup`, `reinicio_necessario`, `reiniciando` e `mensagem`.
+- Ordem recomendada quando há tudo pendente: `mmh` (sem reiniciar) → `core` (o reinício do Core já carrega as integrações MMH novas) → `os`.
 
 ---
 
@@ -155,7 +203,7 @@ Os limites acima são os padrões embutidos. Para ajustá-los sem publicar nova 
   "sites": {
     "cliente-exemplo": {
       "disk_use": { "atencao": 80, "critico": 92 },
-      "updates": { "atencao": null }
+      "unavailable_entities": { "atencao": 10 }
     }
   }
 }

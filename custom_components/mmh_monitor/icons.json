@@ -1,0 +1,7 @@
+{
+  "services": {
+    "install_updates": {
+      "service": "mdi:update"
+    }
+  }
+}

@@ -167,7 +167,7 @@
         "name": "Database size"
       },
       "updates": {
-        "name": "Pending updates"
+        "name": "MMH, Core and OS updates"
       },
       "backup": {
         "name": "Time since last backup"
@@ -189,6 +189,43 @@
     "check_critical": {
       "title": "Critical health check: {check}",
       "description": "{message}\n\nMMH Monitor only reports this problem; it does not change anything on this system. This issue closes by itself when the check returns to OK or warning."
+    }
+  },
+  "services": {
+    "install_updates": {
+      "name": "Install updates",
+      "description": "Installs the pending updates of one scope: MMH components, Home Assistant Core or Home Assistant OS. Makes a backup first.",
+      "fields": {
+        "scope": {
+          "name": "Scope",
+          "description": "What to update: mmh (MMH components), core (Home Assistant Core) or os (Home Assistant OS). Core and OS restart the system."
+        },
+        "backup": {
+          "name": "Backup first",
+          "description": "Make a full backup before installing."
+        },
+        "allow_major": {
+          "name": "Allow major versions",
+          "description": "Also install monthly Core releases (.0) and new OS major versions, which may have breaking changes."
+        },
+        "restart": {
+          "name": "Restart after MMH updates",
+          "description": "Restart Home Assistant when an MMH integration was updated. Cards and themes do not need it."
+        },
+        "background": {
+          "name": "Run in background",
+          "description": "Start and answer at once; the installation goes on in Home Assistant. The outcome appears in sensor.mmh_updates (ultima_instalacao)."
+        }
+      }
+    }
+  },
+  "selector": {
+    "scope": {
+      "options": {
+        "mmh": "MMH components",
+        "core": "Home Assistant Core",
+        "os": "Home Assistant OS"
+      }
     }
   }
 }

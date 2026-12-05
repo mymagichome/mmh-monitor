@@ -23,7 +23,7 @@ from custom_components.mmh_monitor.checks.integrations import IntegrationsCheck
 from custom_components.mmh_monitor.checks.recorder import RecorderCheck
 from custom_components.mmh_monitor.checks.system import SystemCheck, collect
 from custom_components.mmh_monitor.checks.system_log import SystemLogCheck
-from custom_components.mmh_monitor.checks.updates import UpdatesCheck
+from custom_components.mmh_monitor.checks.updates import UpdatesCheck, is_major
 from custom_components.mmh_monitor.checks.zigbee import ZigbeeCheck
 from custom_components.mmh_monitor.const import (
     CONF_BACKUP_ENTITY,
@@ -315,31 +315,82 @@ async def test_recorder_db_url_without_recorder(hass: HomeAssistant) -> None:
 # -- updates ----------------------------------------------------------------
 
 
-async def test_updates(hass: HomeAssistant) -> None:
-    """Pending updates warn, never go critical, and flag the core update."""
+async def test_updates_never_change_the_level(hass: HomeAssistant) -> None:
+    """Pending updates are tracked but never put the site in warning."""
     result = (await _run(UpdatesCheck, hass))["updates"]
     assert (result.value, result.level) == (0, OK)
+    assert result.message == "MMH, HA Core e HA OS em dia"
 
     hass.states.async_set("update.addon", "on")
     hass.states.async_set("update.other", "off")
-    result = (await _run(UpdatesCheck, hass))["updates"]
-    assert (result.value, result.level) == (1, ATENCAO)
-    assert result.details["core_update"] is False
+    strict = {"updates": Threshold(atencao=1, critico=2)}
+    result = (await _run(UpdatesCheck, hass, strict))["updates"]
+    assert (result.value, result.level) == (0, OK)
+    assert result.details["outras_pendentes"] == 1
+    assert result.details["outras_entidades"] == ["update.addon"]
 
-    for i in range(10):
-        hass.states.async_set(f"update.x{i}", "on")
+
+async def test_updates_track_mmh_core_and_os(hass: HomeAssistant) -> None:
+    """MMH components, Core and OS are listed with their versions."""
+    hass.states.async_set(
+        "update.mmh_core",
+        "on",
+        {
+            "friendly_name": "MMH Core",
+            "installed_version": "v0.6.1",
+            "latest_version": "v0.7.4",
+            "release_url": "https://github.com/mymagichome/mmh-core-dist/releases/tag/v0.7.4",
+        },
+    )
+    hass.states.async_set(
+        "update.mmh_themes",
+        "off",
+        {"friendly_name": "MMH Themes", "installed_version": "v0.2.0", "latest_version": "v0.2.0"},
+    )
+    hass.states.async_set(
+        "update.alarmo_update",
+        "on",
+        {
+            "friendly_name": "Alarmo",
+            "release_url": "https://github.com/nielsfaber/alarmo/releases/tag/v1.10.20",
+        },
+    )
     hass.states.async_set(
         "update.home_assistant_core_update",
         "on",
-        {"title": "Home Assistant Core", "latest_version": "2026.11.1"},
+        {"title": "Home Assistant Core", "installed_version": "2026.11.3", "latest_version": "2026.12.0"},
     )
-    strict = {"updates": Threshold(atencao=1, critico=2)}
-    result = (await _run(UpdatesCheck, hass, strict))["updates"]
-    assert result.value == 12
-    assert result.level is ATENCAO
-    assert result.details["core_update"] is True
-    assert result.details["core_latest_version"] == "2026.11.1"
-    assert "2026.11.1" in result.message
+    hass.states.async_set(
+        "update.home_assistant_operating_system_update",
+        "off",
+        {"title": "Home Assistant Operating System", "installed_version": "18.4", "latest_version": "18.4"},
+    )
+    result = (await _run(UpdatesCheck, hass))["updates"]
+    assert (result.value, result.level) == (2, OK)
+    assert result.details["pendentes"] == ["update.mmh_core", "update.home_assistant_core_update"]
+    assert [m["entity_id"] for m in result.details["mmh"]] == ["update.mmh_core", "update.mmh_themes"]
+    assert result.details["core"]["disponivel"] == "2026.12.0"
+    assert result.details["os"]["pendente"] is False
+    assert result.details["core_major"] is True
+    assert result.details["outras_entidades"] == ["update.alarmo_update"]
+    assert "MMH Core v0.6.1 → v0.7.4" in result.message
+    assert "HA Core 2026.11.3 → 2026.12.0" in result.message
+
+
+@pytest.mark.parametrize(
+    ("scope", "installed", "latest", "major"),
+    [
+        ("core", "2026.11.3", "2026.12.0", True),
+        ("core", "2026.12.0", "2026.12.1", False),
+        ("os", "18.4", "19.0", True),
+        ("os", "18.3", "18.4", False),
+        ("mmh", "v0.6.1", "v1.0.0", False),
+        ("core", "2026.12.0", None, False),
+    ],
+)
+def test_is_major(scope: str, installed: str, latest: str | None, major: bool) -> None:
+    """Monthly Core releases and new OS majors carry breaking changes."""
+    assert is_major(scope, installed, latest) is major
 
 
 # -- backup -----------------------------------------------------------------

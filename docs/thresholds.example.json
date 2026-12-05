@@ -12,7 +12,7 @@
     },
     "outro-cliente": {
       "unavailable_entities": { "atencao": 10, "critico": 25 },
-      "updates": { "atencao": null }
+      "backup": { "atencao": 480, "critico": 720 }
     }
   }
 }

@@ -5,6 +5,15 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.2.0] - 2026-12-05
+
+### Alterado
+- Atualizações pendentes **não deixam mais o site em atenção**. A checagem `updates` passa a ser só informativa e a controlar o que a MMH gerencia: componentes MMH (releases em `github.com/mymagichome/` ou `update.mmh_*`), HA Core e HA OS. O valor do `sensor.mmh_updates` é o número dessas atualizações pendentes; `details` traz versão instalada e disponível de cada uma (`mmh`, `core`, `os`), `core_major` e a contagem das atualizações de terceiros. O limite `updates` deixa de existir.
+
+### Adicionado
+- Serviço `mmh_monitor.install_updates` (escopo `mmh`, `core` ou `os`): instala as atualizações pendentes daquele escopo e devolve um relatório. Faz backup antes (padrão), ignora versões mensais do Core (`.0`) e novas versões principais do OS sem `allow_major`, e só reinicia o HA após atualizar integrações MMH com `restart: true`. É a única ação da integração que altera o site, e só roda quando chamada.
+- `install_updates` com `background: true` responde na hora e continua a instalação no HA, para chamadas remotas com tempo de espera curto (gateway). O resultado da última instalação fica gravado e aparece em `sensor.mmh_updates` → `details.ultima_instalacao`.
+
 ## [0.1.6] - 2026-11-10
 
 ### Alterado
