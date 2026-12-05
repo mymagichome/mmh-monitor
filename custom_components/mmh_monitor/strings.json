@@ -211,6 +211,10 @@
         "restart": {
           "name": "Restart after MMH updates",
           "description": "Restart Home Assistant when an MMH integration was updated. Cards and themes do not need it."
+        },
+        "background": {
+          "name": "Run in background",
+          "description": "Start and answer at once; the installation goes on in Home Assistant. The outcome appears in sensor.mmh_updates (ultima_instalacao)."
         }
       }
     }

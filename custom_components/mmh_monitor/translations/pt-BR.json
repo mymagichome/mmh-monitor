@@ -211,6 +211,10 @@
         "restart": {
           "name": "Reiniciar após atualizar MMH",
           "description": "Reiniciar o Home Assistant quando uma integração MMH for atualizada. Cards e temas não precisam."
+        },
+        "background": {
+          "name": "Em segundo plano",
+          "description": "Iniciar e responder na hora; a instalação continua no Home Assistant. O resultado aparece em sensor.mmh_updates (ultima_instalacao)."
         }
       }
     }

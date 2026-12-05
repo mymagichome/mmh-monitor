@@ -157,6 +157,7 @@ O valor do sensor é o número dessas atualizações pendentes. Em `details`:
 | `core`, `os` | O mesmo para o HA Core e o HA OS |
 | `core_major` | `true` quando a atualização do Core é uma versão mensal (`.0`) |
 | `outras_pendentes`, `outras_entidades` | Atualizações de terceiros (add-ons, HACS), só contadas |
+| `ultima_instalacao` | Resultado da última chamada de `install_updates` (`status`: `em_andamento`, `concluida` ou `falhou`; `inicio`, `fim`, `instaladas`, `falhas`, `mensagem`…). Fica gravado e continua disponível depois de reiniciar. |
 
 Atualizações pendentes **não** deixam o site em atenção.
 
@@ -171,6 +172,7 @@ data:
   backup: true        # padrão: backup completo antes
   allow_major: false  # padrão: não instala Core .0 nem nova versão principal do OS
   restart: false      # só para mmh: reinicia o HA se uma integração MMH foi atualizada
+  background: false   # true: responde na hora e a instalação continua no HA
 ```
 
 | Escopo | O que faz |
@@ -180,6 +182,7 @@ data:
 | `os` | Inicia a atualização do HA OS com backup do Supervisor. O host reinicia. Uma nova versão principal é ignorada sem `allow_major: true`. |
 
 - Só uma instalação roda por vez.
+- **`background: true`** valida, inicia e responde na hora. Use em chamadas remotas com tempo de espera curto, como o gateway MMH: assim uma conexão que cai nunca interrompe uma instalação no meio. O resultado aparece depois em `ultima_instalacao`. Core e OS ficam `em_andamento` até o sistema voltar; confira as versões em `core` / `os`. Uma instalação MMH interrompida por um reinício aparece como `falhou`.
 - Atualizações de terceiros nunca são instaladas por este serviço.
 - A resposta traz `instaladas`, `iniciadas`, `ignoradas` (com o motivo), `falhas`, `backup`, `reinicio_necessario`, `reiniciando` e `mensagem`.
 - Ordem recomendada quando há tudo pendente: `mmh` (sem reiniciar) → `core` (o reinício do Core já carrega as integrações MMH novas) → `os`.

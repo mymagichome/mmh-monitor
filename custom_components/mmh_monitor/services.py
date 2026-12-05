@@ -11,8 +11,14 @@ the pending updates of one scope at a time:
   unless ``allow_major`` is set.
 
 Core and OS restart Home Assistant (or the host) themselves, so they are
-started in the background and the response says what was started. A backup
-is made first unless ``backup`` is false.
+started without waiting and the response says what was started. A backup is
+made first unless ``backup`` is false.
+
+With ``background`` the service validates, starts and answers at once; the
+work goes on in Home Assistant. Callers with short timeouts (the MMH gateway)
+use it so a dropped connection never cancels an installation halfway. The
+outcome of the last run is stored and shown in ``sensor.mmh_updates``
+(``details.ultima_instalacao``), also after a restart.
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .checks.updates import (
@@ -41,7 +48,7 @@ from .checks.updates import (
     is_major,
     managed_updates,
 )
-from .const import DOMAIN
+from .const import DOMAIN, LAST_INSTALL_KEY
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,6 +57,7 @@ ATTR_SCOPE = "scope"
 ATTR_BACKUP = "backup"
 ATTR_ALLOW_MAJOR = "allow_major"
 ATTR_RESTART = "restart"
+ATTR_BACKGROUND = "background"
 
 # update.install of a single HACS repository downloads a few MB.
 INSTALL_TIMEOUT = 600  # seconds
@@ -61,14 +69,29 @@ INSTALL_UPDATES_SCHEMA = vol.Schema(
         vol.Optional(ATTR_BACKUP, default=True): cv.boolean,
         vol.Optional(ATTR_ALLOW_MAJOR, default=False): cv.boolean,
         vol.Optional(ATTR_RESTART, default=False): cv.boolean,
+        vol.Optional(ATTR_BACKGROUND, default=False): cv.boolean,
     }
 )
 
 _LOCK_KEY = f"{DOMAIN}_install_lock"
+_STORE_KEY = f"{DOMAIN}_install_store"
+STORAGE_VERSION = 1
+
+STATUS_RUNNING = "em_andamento"
+STATUS_DONE = "concluida"
+STATUS_FAILED = "falhou"
 
 
-def async_setup_services(hass: HomeAssistant) -> None:
-    """Register the integration services."""
+async def async_setup_services(hass: HomeAssistant) -> None:
+    """Register the integration services and load the last installation."""
+    store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.last_install")
+    hass.data[_STORE_KEY] = store
+    last = await store.async_load()
+    if last and last.get("status") == STATUS_RUNNING and last.get("scope") == SCOPE_MMH:
+        # Home Assistant stopped before the run finished.
+        last["status"] = STATUS_FAILED
+        last["mensagem"] = "Interrompida: o Home Assistant reiniciou antes do fim"
+    hass.data[LAST_INSTALL_KEY] = last
 
     async def _handle(call: ServiceCall) -> ServiceResponse:
         return await async_install_updates(hass, **call.data)
@@ -96,6 +119,7 @@ async def async_install_updates(
     backup: bool = True,
     allow_major: bool = False,
     restart: bool = False,
+    background: bool = False,
 ) -> dict[str, Any]:
     """Install the pending updates of one scope and report what happened."""
     if not hass.config_entries.async_loaded_entries(DOMAIN):
@@ -103,13 +127,94 @@ async def async_install_updates(
     lock = _lock(hass)
     if lock.locked():
         raise HomeAssistantError("Já existe uma instalação de atualizações em andamento")
-    async with lock:
-        return await _async_install(hass, scope, backup, allow_major, restart)
+
+    result, to_install = _plan(hass, scope, allow_major)
+    if not to_install:
+        result["mensagem"] = "Nada para instalar"
+        return result
+
+    await lock.acquire()
+    result["inicio"] = dt_util.utcnow().isoformat()
+    result["status"] = STATUS_RUNNING
+    if not background:
+        try:
+            return await _async_run(hass, result, to_install, backup, restart)
+        finally:
+            lock.release()
+
+    await _async_record(hass, result)
+    hass.async_create_background_task(
+        _async_run_and_release(hass, lock, dict(result), to_install, backup, restart),
+        f"{DOMAIN} install_updates {scope}",
+    )
+    names = ", ".join(f"{u.name} {u.latest}" for u in to_install)
+    return {
+        **result,
+        "planejadas": [_item(u) for u in to_install],
+        "mensagem": f"Instalação iniciada em segundo plano: {names}",
+    }
 
 
-async def _async_install(
-    hass: HomeAssistant, scope: str, backup: bool, allow_major: bool, restart: bool
+async def _async_run_and_release(
+    hass: HomeAssistant,
+    lock: asyncio.Lock,
+    result: dict[str, Any],
+    to_install: list[ManagedUpdate],
+    backup: bool,
+    restart: bool,
+) -> None:
+    try:
+        await _async_run(hass, result, to_install, backup, restart)
+    finally:
+        lock.release()
+
+
+async def _async_run(
+    hass: HomeAssistant,
+    result: dict[str, Any],
+    to_install: list[ManagedUpdate],
+    backup: bool,
+    restart: bool,
 ) -> dict[str, Any]:
+    """Execute a plan, record the outcome and refresh the sensors."""
+    try:
+        if result["scope"] == SCOPE_MMH:
+            await _async_install_mmh(hass, to_install, backup, restart, result)
+        else:
+            await _async_start_system_update(hass, to_install[0], backup, result)
+    except Exception as err:  # noqa: BLE001 - always record the outcome
+        _LOGGER.exception("install_updates(%s) failed", result["scope"])
+        result["falhas"].append({"entity_id": None, "erro": str(err) or type(err).__name__})
+    result["mensagem"] = _summary(result)
+    result["fim"] = dt_util.utcnow().isoformat()
+    if result["falhas"] and not (result["instaladas"] or result["iniciadas"]):
+        result["status"] = STATUS_FAILED
+    elif result["scope"] == SCOPE_MMH:
+        result["status"] = STATUS_DONE
+    # Core and OS stay "em_andamento": the Supervisor finishes them after
+    # Home Assistant restarts. Compare the versions in sensor.mmh_updates.
+    _LOGGER.info("install_updates(%s): %s", result["scope"], result["mensagem"])
+    await _async_record(hass, result)
+    for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+        await entry.runtime_data.async_request_refresh()
+    if result["scope"] == SCOPE_MMH and result["reiniciando"]:
+        # Not blocking: the restart stops this very service call.
+        await hass.services.async_call("homeassistant", "restart", blocking=False)
+    return result
+
+
+async def _async_record(hass: HomeAssistant, result: dict[str, Any]) -> None:
+    """Keep the last installation in memory and on disk."""
+    record = {k: v for k, v in result.items() if k != "planejadas"}
+    hass.data[LAST_INSTALL_KEY] = record
+    store: Store[dict[str, Any]] | None = hass.data.get(_STORE_KEY)
+    if store is not None:
+        await store.async_save(record)
+
+
+def _plan(
+    hass: HomeAssistant, scope: str, allow_major: bool
+) -> tuple[dict[str, Any], list[ManagedUpdate]]:
     candidates = [u for u in managed_updates(hass) if u.scope == scope and u.pending]
     result: dict[str, Any] = {
         "scope": scope,
@@ -132,18 +237,7 @@ async def _async_install(
             )
         else:
             to_install.append(update)
-
-    if not to_install:
-        result["mensagem"] = "Nada para instalar"
-        return result
-
-    if scope == SCOPE_MMH:
-        await _async_install_mmh(hass, to_install, backup, restart, result)
-    else:
-        await _async_start_system_update(hass, to_install[0], backup, result)
-    result["mensagem"] = _summary(result)
-    _LOGGER.info("install_updates(%s): %s", scope, result["mensagem"])
-    return result
+    return result, to_install
 
 
 async def _async_install_mmh(
@@ -177,10 +271,8 @@ async def _async_install_mmh(
         if update.integration:
             result["reinicio_necessario"] = True
 
-    if restart and result["reinicio_necessario"]:
-        # Not blocking: the restart stops this very service call.
-        await hass.services.async_call("homeassistant", "restart", blocking=False)
-        result["reiniciando"] = True
+    # The restart itself happens in _async_run, after the outcome is saved.
+    result["reiniciando"] = restart and result["reinicio_necessario"]
 
 
 async def _async_start_system_update(

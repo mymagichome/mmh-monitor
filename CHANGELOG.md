@@ -12,6 +12,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 - Serviço `mmh_monitor.install_updates` (escopo `mmh`, `core` ou `os`): instala as atualizações pendentes daquele escopo e devolve um relatório. Faz backup antes (padrão), ignora versões mensais do Core (`.0`) e novas versões principais do OS sem `allow_major`, e só reinicia o HA após atualizar integrações MMH com `restart: true`. É a única ação da integração que altera o site, e só roda quando chamada.
+- `install_updates` com `background: true` responde na hora e continua a instalação no HA, para chamadas remotas com tempo de espera curto (gateway). O resultado da última instalação fica gravado e aparece em `sensor.mmh_updates` → `details.ultima_instalacao`.
 
 ## [0.1.6] - 2026-11-10
 

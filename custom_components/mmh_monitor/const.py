@@ -46,6 +46,9 @@ LOG_REPEAT_INTERVAL: Final = 3600  # seconds
 # integrations wait this long before being evaluated.
 STARTUP_GRACE: Final = 300  # seconds
 
+# hass.data key with the outcome of the last install_updates run.
+LAST_INSTALL_KEY: Final = f"{DOMAIN}_last_install"
+
 # Limits
 MAX_DETAIL_ITEMS: Final = 20
 MAX_MESSAGE_LENGTH: Final = 250

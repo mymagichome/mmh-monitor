@@ -21,3 +21,7 @@ install_updates:
       default: false
       selector:
         boolean:
+    background:
+      default: false
+      selector:
+        boolean:

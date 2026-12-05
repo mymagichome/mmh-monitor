@@ -18,7 +18,7 @@ from typing import Any
 from homeassistant.const import STATE_ON
 from homeassistant.core import HomeAssistant, State
 
-from ..const import MAX_DETAIL_ITEMS
+from ..const import LAST_INSTALL_KEY, MAX_DETAIL_ITEMS
 from ..models import CheckResult, HealthLevel
 from ..thresholds import Threshold
 from .base import BaseCheck
@@ -174,6 +174,7 @@ class UpdatesCheck(BaseCheck):
             ),
             "outras_pendentes": len(others),
             "outras_entidades": others[:MAX_DETAIL_ITEMS],
+            "ultima_instalacao": self.hass.data.get(LAST_INSTALL_KEY),
         }
         # Informational only: pending updates never put a site in warning.
         return [
