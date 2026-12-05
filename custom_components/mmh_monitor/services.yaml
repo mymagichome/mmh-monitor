@@ -1,0 +1,23 @@
+install_updates:
+  fields:
+    scope:
+      required: true
+      selector:
+        select:
+          translation_key: scope
+          options:
+            - mmh
+            - core
+            - os
+    backup:
+      default: true
+      selector:
+        boolean:
+    allow_major:
+      default: false
+      selector:
+        boolean:
+    restart:
+      default: false
+      selector:
+        boolean:

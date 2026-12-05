@@ -167,7 +167,7 @@
         "name": "Tamanho do banco de dados"
       },
       "updates": {
-        "name": "Atualizações pendentes"
+        "name": "Atualizações MMH, Core e OS"
       },
       "backup": {
         "name": "Tempo desde o último backup"
@@ -189,6 +189,39 @@
     "check_critical": {
       "title": "Checagem crítica: {check}",
       "description": "{message}\n\nO MMH Monitor apenas informa este problema; ele não altera nada neste sistema. Este aviso some sozinho quando a checagem voltar a OK ou atenção."
+    }
+  },
+  "services": {
+    "install_updates": {
+      "name": "Instalar atualizações",
+      "description": "Instala as atualizações pendentes de um escopo: componentes MMH, Home Assistant Core ou Home Assistant OS. Faz um backup antes.",
+      "fields": {
+        "scope": {
+          "name": "Escopo",
+          "description": "O que atualizar: mmh (componentes MMH), core (Home Assistant Core) ou os (Home Assistant OS). Core e OS reiniciam o sistema."
+        },
+        "backup": {
+          "name": "Backup antes",
+          "description": "Fazer um backup completo antes de instalar."
+        },
+        "allow_major": {
+          "name": "Permitir versões principais",
+          "description": "Instalar também as versões mensais do Core (.0) e as novas versões principais do OS, que podem ter mudanças incompatíveis."
+        },
+        "restart": {
+          "name": "Reiniciar após atualizar MMH",
+          "description": "Reiniciar o Home Assistant quando uma integração MMH for atualizada. Cards e temas não precisam."
+        }
+      }
+    }
+  },
+  "selector": {
+    "scope": {
+      "options": {
+        "mmh": "Componentes MMH",
+        "core": "Home Assistant Core",
+        "os": "Home Assistant OS"
+      }
     }
   }
 }
