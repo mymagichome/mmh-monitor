@@ -29,3 +29,10 @@ install_updates:
       default: false
       selector:
         boolean:
+    entity_id:
+      selector:
+        entity:
+          domain: update
+    version:
+      selector:
+        text:

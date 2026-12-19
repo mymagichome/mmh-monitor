@@ -219,6 +219,14 @@
         "allow_prerelease": {
           "name": "Allow betas",
           "description": "Also install pre-releases (beta, rc). Without it, they are skipped."
+        },
+        "entity_id": {
+          "name": "Only this component",
+          "description": "Install only this MMH component (scope mmh), nothing else."
+        },
+        "version": {
+          "name": "Version",
+          "description": "With entity_id: the version to install (for example the stable release after the installed beta). Without it, the available version."
         }
       }
     }
