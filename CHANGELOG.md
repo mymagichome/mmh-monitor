@@ -5,6 +5,11 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [0.2.2] - 2026-12-19
+
+### Adicionado
+- `install_updates` com `entity_id` (só no escopo `mmh`) instala **só aquele componente MMH**; os outros pendentes continuam esperando. Com `version`, instala exatamente essa versão — por exemplo, a estável que vem depois da beta instalada, mesmo que a casa ainda ofereça a beta. Beta fixada continua exigindo `allow_prerelease`. Faz backup antes, como no escopo inteiro. A instalação é feita pelo próprio Home Assistant (sem usuário), então não depende do aceite do aviso do Marketplace pelo usuário que chamou.
+
 ## [0.2.1] - 2026-12-05
 
 ### Corrigido

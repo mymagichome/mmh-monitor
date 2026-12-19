@@ -457,3 +457,91 @@ async def test_core_record_fails_after_deadline(hass: HomeAssistant) -> None:
     )
     result = (await UpdatesCheck(hass, MockConfigEntry(domain=DOMAIN)).async_run({}))[0]
     assert result.details["ultima_instalacao"]["status"] == "falhou"
+
+
+@pytest.mark.usefixtures("loaded")
+async def test_entity_id_installs_only_that_component(hass: HomeAssistant) -> None:
+    """With entity_id, only that MMH component is installed, the others wait."""
+    hass.states.async_set("update.mmh_core", "on", MMH_CORE)
+    hass.states.async_set("update.mmh_cards", "on", MMH_CARDS)
+    backups = async_mock_service(hass, "hassio", "backup_full")
+    installs = async_mock_service(hass, "update", "install")
+
+    result = await _call(hass, scope="mmh", entity_id="update.mmh_cards")
+
+    assert len(backups) == 1
+    assert [c.data for c in installs] == [{"entity_id": "update.mmh_cards"}]
+    assert [i["entity_id"] for i in result["instaladas"]] == ["update.mmh_cards"]
+    assert result["entity_id"] == "update.mmh_cards"
+    assert result["reinicio_necessario"] is False
+
+
+@pytest.mark.usefixtures("loaded")
+async def test_version_pins_the_stable_after_the_beta(hass: HomeAssistant) -> None:
+    """version installs that exact release, even if the entity offers another."""
+    hass.states.async_set(
+        "update.mmh_core",
+        "off",
+        {**MMH_CORE, "installed_version": "v0.7.12-beta.2", "latest_version": "v0.7.12-beta.2"},
+    )
+    installs = async_mock_service(hass, "update", "install")
+
+    result = await _call(
+        hass, scope="mmh", entity_id="update.mmh_core", version="v0.7.12", backup=False
+    )
+
+    assert [c.data for c in installs] == [{"entity_id": "update.mmh_core", "version": "v0.7.12"}]
+    assert result["instaladas"] == [
+        {"entity_id": "update.mmh_core", "nome": "MMH Core", "de": "v0.7.12-beta.2", "para": "v0.7.12"}
+    ]
+    assert result["versao"] == "v0.7.12"
+
+
+@pytest.mark.usefixtures("loaded")
+async def test_pinned_beta_needs_allow_prerelease(hass: HomeAssistant) -> None:
+    """A pinned beta is still a beta."""
+    hass.states.async_set("update.mmh_core", "off", MMH_CORE)
+    installs = async_mock_service(hass, "update", "install")
+
+    result = await _call(
+        hass, scope="mmh", entity_id="update.mmh_core", version="v0.7.12-beta.2", backup=False
+    )
+    assert installs == []
+    assert "allow_prerelease" in result["ignoradas"][0]["motivo"]
+
+
+@pytest.mark.usefixtures("loaded")
+async def test_pinned_version_already_installed(hass: HomeAssistant) -> None:
+    """Nothing to do when the pinned version is the installed one."""
+    hass.states.async_set("update.mmh_core", "on", MMH_CORE)
+    installs = async_mock_service(hass, "update", "install")
+
+    result = await _call(
+        hass, scope="mmh", entity_id="update.mmh_core", version="v0.6.1", backup=False
+    )
+    assert installs == []
+    assert result["mensagem"] == "Nada para instalar"
+
+
+@pytest.mark.usefixtures("loaded")
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        ({"scope": "core", "entity_id": "update.mmh_core"}, "entity_id só vale com o escopo mmh"),
+        ({"scope": "mmh", "version": "v1.0.0"}, "version exige entity_id"),
+        ({"scope": "mmh", "entity_id": "update.alarmo_update"}, "não é um componente MMH"),
+    ],
+)
+async def test_entity_id_validation(
+    hass: HomeAssistant, data: dict[str, Any], message: str
+) -> None:
+    """entity_id is for one MMH component only."""
+    hass.states.async_set("update.mmh_core", "on", MMH_CORE)
+    hass.states.async_set("update.alarmo_update", "on", ALARMO)
+    installs = async_mock_service(hass, "update", "install")
+
+    with pytest.raises(ServiceValidationError, match=message):
+        await _call(hass, **data)
+    assert installs == []
+    # The lock is free again.
+    assert not services_mod._lock(hass).locked()

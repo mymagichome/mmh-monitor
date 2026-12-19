@@ -219,6 +219,14 @@
         "allow_prerelease": {
           "name": "Permitir betas",
           "description": "Instalar também versões de teste (beta, rc). Sem isso, elas são ignoradas."
+        },
+        "entity_id": {
+          "name": "Só este componente",
+          "description": "Instala só este componente MMH (escopo mmh), nada mais."
+        },
+        "version": {
+          "name": "Versão",
+          "description": "Com entity_id: a versão a instalar (por exemplo, a estável que vem depois da beta instalada). Sem ela, a versão disponível."
         }
       }
     }

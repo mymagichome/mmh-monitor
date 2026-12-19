@@ -15,6 +15,10 @@ the pending updates of one scope at a time:
 Pre-releases (beta, rc…) of any scope are skipped unless ``allow_prerelease``
 is set.
 
+With ``entity_id`` (scope ``mmh`` only) just that one MMH component is
+installed, nothing else; ``version`` pins the version to install (for example
+the stable release that follows the beta installed), else the available one.
+
 Core and OS restart Home Assistant (or the host) themselves, so they are
 started without waiting and the response says what was started. A backup is
 made first unless ``backup`` is false.
@@ -29,6 +33,7 @@ outcome of the last run is stored and shown in ``sensor.mmh_updates``
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from typing import Any
 
@@ -50,6 +55,7 @@ from .checks.updates import (
     SCOPES,
     ManagedUpdate,
     is_major,
+    is_prerelease,
     managed_updates,
 )
 from .const import DOMAIN
@@ -71,6 +77,8 @@ ATTR_ALLOW_MAJOR = "allow_major"
 ATTR_RESTART = "restart"
 ATTR_BACKGROUND = "background"
 ATTR_ALLOW_PRERELEASE = "allow_prerelease"
+ATTR_ENTITY_ID = "entity_id"
+ATTR_VERSION = "version"
 
 # update.install of a single HACS repository downloads a few MB.
 INSTALL_TIMEOUT = 600  # seconds
@@ -84,6 +92,8 @@ INSTALL_UPDATES_SCHEMA = vol.Schema(
         vol.Optional(ATTR_RESTART, default=False): cv.boolean,
         vol.Optional(ATTR_BACKGROUND, default=False): cv.boolean,
         vol.Optional(ATTR_ALLOW_PRERELEASE, default=False): cv.boolean,
+        vol.Optional(ATTR_ENTITY_ID): cv.entity_domain("update"),
+        vol.Optional(ATTR_VERSION): vol.All(cv.string, vol.Length(min=1, max=64)),
     }
 )
 
@@ -122,10 +132,19 @@ async def async_install_updates(
     restart: bool = False,
     background: bool = False,
     allow_prerelease: bool = False,
+    entity_id: str | None = None,
+    version: str | None = None,
 ) -> dict[str, Any]:
-    """Install the pending updates of one scope and report what happened."""
+    """Install the pending updates of one scope and report what happened.
+
+    With ``entity_id`` only that MMH component; ``version`` pins its version.
+    """
     if not hass.config_entries.async_loaded_entries(DOMAIN):
         raise ServiceValidationError("MMH Monitor não está configurado")
+    if entity_id is not None and scope != SCOPE_MMH:
+        raise ServiceValidationError("entity_id só vale com o escopo mmh")
+    if version is not None and entity_id is None:
+        raise ServiceValidationError("version exige entity_id")
     lock = _lock(hass)
     if lock.locked():
         raise HomeAssistantError("Já existe uma instalação de atualizações em andamento")
@@ -135,9 +154,14 @@ async def async_install_updates(
         hacs_status: str | None = None
         if scope == SCOPE_MMH:
             hacs_status = await async_refresh_hacs(
-                hass, [u.entity_id for u in managed_updates(hass) if u.scope == SCOPE_MMH]
+                hass,
+                [entity_id]
+                if entity_id
+                else [u.entity_id for u in managed_updates(hass) if u.scope == SCOPE_MMH],
             )
-        result, to_install = _plan(hass, scope, allow_major, allow_prerelease)
+        result, to_install = _plan(
+            hass, scope, allow_major, allow_prerelease, entity_id, version
+        )
     except BaseException:
         lock.release()
         raise
@@ -152,13 +176,15 @@ async def async_install_updates(
     result["status"] = STATUS_RUNNING
     if not background:
         try:
-            return await _async_run(hass, result, to_install, backup, restart)
+            return await _async_run(hass, result, to_install, backup, restart, version)
         finally:
             lock.release()
 
     await async_record(hass, result)
     hass.async_create_background_task(
-        _async_run_and_release(hass, lock, dict(result), to_install, backup, restart),
+        _async_run_and_release(
+            hass, lock, dict(result), to_install, backup, restart, version
+        ),
         f"{DOMAIN} install_updates {scope}",
     )
     names = ", ".join(f"{u.name} {u.latest}" for u in to_install)
@@ -176,9 +202,10 @@ async def _async_run_and_release(
     to_install: list[ManagedUpdate],
     backup: bool,
     restart: bool,
+    version: str | None = None,
 ) -> None:
     try:
-        await _async_run(hass, result, to_install, backup, restart)
+        await _async_run(hass, result, to_install, backup, restart, version)
     finally:
         lock.release()
 
@@ -189,11 +216,12 @@ async def _async_run(
     to_install: list[ManagedUpdate],
     backup: bool,
     restart: bool,
+    version: str | None = None,
 ) -> dict[str, Any]:
     """Execute a plan, record the outcome and refresh the sensors."""
     try:
         if result["scope"] == SCOPE_MMH:
-            await _async_install_mmh(hass, to_install, backup, restart, result)
+            await _async_install_mmh(hass, to_install, backup, restart, result, version)
         else:
             await _async_start_system_update(hass, to_install[0], backup, result)
     except Exception as err:  # noqa: BLE001 - always record the outcome
@@ -218,9 +246,30 @@ async def _async_run(
 
 
 def _plan(
-    hass: HomeAssistant, scope: str, allow_major: bool, allow_prerelease: bool
+    hass: HomeAssistant,
+    scope: str,
+    allow_major: bool,
+    allow_prerelease: bool,
+    entity_id: str | None = None,
+    version: str | None = None,
 ) -> tuple[dict[str, Any], list[ManagedUpdate]]:
-    candidates = [u for u in managed_updates(hass) if u.scope == scope and u.pending]
+    managed = [u for u in managed_updates(hass) if u.scope == scope]
+    if entity_id is not None:
+        managed = [u for u in managed if u.entity_id == entity_id]
+        if not managed:
+            raise ServiceValidationError(f"{entity_id} não é um componente MMH deste site")
+        if version is not None:
+            # The pinned version replaces the available one.
+            managed = [
+                dataclasses.replace(
+                    u,
+                    latest=version,
+                    pending=u.installed != version,
+                    prerelease=is_prerelease(version),
+                )
+                for u in managed
+            ]
+    candidates = [u for u in managed if u.pending]
     result: dict[str, Any] = {
         "scope": scope,
         "instaladas": [],
@@ -231,6 +280,10 @@ def _plan(
         "reinicio_necessario": False,
         "reiniciando": False,
     }
+    if entity_id is not None:
+        result["entity_id"] = entity_id
+    if version is not None:
+        result["versao"] = version
 
     to_install: list[ManagedUpdate] = []
     for update in candidates:
@@ -255,6 +308,7 @@ async def _async_install_mmh(
     backup: bool,
     restart: bool,
     result: dict[str, Any],
+    version: str | None = None,
 ) -> None:
     """Install HACS updates in sequence; they do not restart anything."""
     if backup:
@@ -266,12 +320,10 @@ async def _async_install_mmh(
     for update in updates:
         try:
             async with asyncio.timeout(INSTALL_TIMEOUT):
-                await hass.services.async_call(
-                    "update",
-                    "install",
-                    {"entity_id": update.entity_id},
-                    blocking=True,
-                )
+                data: dict[str, Any] = {"entity_id": update.entity_id}
+                if version is not None:
+                    data["version"] = version
+                await hass.services.async_call("update", "install", data, blocking=True)
         except Exception as err:  # noqa: BLE001 - report and go on with the next
             _LOGGER.warning("Failed to install %s: %s", update.entity_id, err)
             result["falhas"].append({**_item(update), "erro": str(err) or type(err).__name__})

@@ -174,6 +174,8 @@ data:
   restart: false      # só para mmh: reinicia o HA se uma integração MMH foi atualizada
   background: false   # true: responde na hora e a instalação continua no HA
   allow_prerelease: false  # true: instala também betas (beta, rc)
+  entity_id: update.mmh_cards  # opcional, só com mmh: instala só este componente
+  version: v0.67.0    # opcional, com entity_id: instala exatamente esta versão
 ```
 
 | Escopo | O que faz |
@@ -182,6 +184,7 @@ data:
 | `core` | Inicia a atualização do HA Core com backup do Supervisor. O HA reinicia sozinho. Versões `.0` são ignoradas sem `allow_major: true`. |
 | `os` | Inicia a atualização do HA OS com backup do Supervisor. O host reinicia. Uma nova versão principal é ignorada sem `allow_major: true`. |
 
+- **Um componente só:** com `entity_id` (escopo `mmh`), só aquele componente MMH é instalado, com backup antes; os outros pendentes continuam esperando. Com `version`, instala exatamente essa versão (por exemplo, a estável que vem depois da beta instalada, mesmo que a casa ainda ofereça a beta). Uma beta fixada também exige `allow_prerelease: true`.
 - **Betas** (`beta`, `rc`, `dev`…) de qualquer escopo são ignoradas sem `allow_prerelease: true`. Em `details`, cada componente traz `beta: true` quando a versão disponível é beta.
 - Se depois de instalar já houver uma versão mais nova, o relatório traz `novas_versoes` e avisa na `mensagem`. A resposta do escopo `mmh` traz `hacs_atualizado`: `ok` ou o motivo de não ter conseguido buscar (a instalação segue com o que o HACS já sabia).
 - Core e OS ficam `em_andamento` até a versão nova aparecer instalada; aí passam a `concluida` sozinhos. Se em 2 h a versão não mudar, viram `falhou`.
